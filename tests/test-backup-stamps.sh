@@ -35,7 +35,11 @@ cat > "$work/bin/systemctl" <<'SYSTEMCTL'
 printf '%s\n' "${FAKE_SMART_STATE:-active}"
 [[ "${FAKE_SMART_STATE:-active}" == active ]]
 SYSTEMCTL
-chmod +x "$work/bin/ssh" "$work/bin/systemctl"
+cat > "$work/bin/curl" <<'CURL'
+#!/usr/bin/env bash
+[[ -z "${FAKE_STT_FAIL:-}" ]]
+CURL
+chmod +x "$work/bin/ssh" "$work/bin/systemctl" "$work/bin/curl"
 PATH="$work/bin:$PATH"
 
 pass=0 fail=0
@@ -73,7 +77,8 @@ setup() {
     export ACHERON_SMART_ALERT_DIR="$d/smart"
     export ACHERON_HOST=acheron-test
     export FAKE_SSH_LOG="$d/ssh.log"
-    unset FAKE_SSH_FAIL FAKE_SSH_OUTPUT FAKE_SMART_STATE
+    unset FAKE_SSH_FAIL FAKE_SSH_OUTPUT FAKE_SMART_STATE FAKE_STT_FAIL
+    export STT_HEALTH_URL="https://stt.test/v1/audio/health"
     stamp_hours_ago "$d/bazzite-restic/local-ok" 1
     stamp_hours_ago "$d/bazzite-restic/proton-ok" 1
     D="$d"
@@ -254,6 +259,22 @@ export FAKE_SMART_STATE=inactive
 out=$(fetch_backups)
 check "inactive SMART" 'monitoring is not running (state: inactive)' <<<"$out"
 check_count "SMART still uses one ssh call per invocation" 7 "$(wc -l < "$FAKE_SSH_LOG")"
+
+# --- STT health check & monthly restic-check stamps ---------------------------
+setup stt-and-checks
+stamp_hours_ago "$D/library/library-mirror-ok" 1
+stamp_hours_ago "$D/acheron-restic/proton-ok" 3
+stamp_hours_ago "$D/acheron-restic/local-ok" 3
+stamp_hours_ago "$D/gitmirror/mirror-ok" 5
+stamp_hours_ago "$D/acheron-restic/local-check-ok" 48
+stamp_hours_ago "$D/acheron-restic/proton-check-ok" 900
+out=$(fetch_backups)
+check "stt healthy" "- stt: OK" <<<"$out"
+check "local-check fresh" "- acheron-test local-check: OK, 48 h ago" <<<"$out"
+check "proton-check stale" "- ⚠️ **acheron-test proton-check:** last good check 900 h ago" <<<"$out"
+export FAKE_STT_FAIL=1
+out=$(fetch_backups)
+check "stt down warning" "- ⚠️ **stt:** health check failed" <<<"$out"
 
 echo "passed: $pass, failed: $fail"
 (( fail == 0 ))
