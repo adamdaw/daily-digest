@@ -434,9 +434,17 @@ fetch_backups() {
     local mirror_stamp="${ACHERON_MIRROR_STAMP:-/var/lib/gitmirror/mirror-ok}"
     local smart_dir="${ACHERON_SMART_ALERT_DIR:-/var/lib/smart-alert}"
     local smart_service="${ACHERON_SMART_SERVICE:-smartmontools}"
+    local stt_url="${STT_HEALTH_URL-https://stt.tail467751.ts.net/v1/audio/health}"
+    if [[ -n "$stt_url" ]]; then
+        if curl -fsS --max-time 5 "$stt_url" >/dev/null 2>&1; then
+            echo "- stt: OK"
+        else
+            echo "- ⚠️ **stt:** health check failed ($(smart_escape "$stt_url"))"
+        fi
+    fi
     local out
     if ! out=$(ssh -o BatchMode=yes -o ConnectTimeout=10 "$host" \
-            "sh -s -- $(printf '%q ' "$restic_dir/proton-ok" "$restic_dir/local-ok" "$mirror_stamp" "$smart_dir" "$smart_service")" \
+            "sh -s -- $(printf '%q ' "$restic_dir/proton-ok" "$restic_dir/local-ok" "$mirror_stamp" "$smart_dir" "$smart_service" "$restic_dir/local-check-ok" "$restic_dir/proton-check-ok")" \
             2>/dev/null <<'SH'
 for f in "$1" "$2" "$3"; do
     if [ -r "$f" ]; then
@@ -449,6 +457,15 @@ for f in "$1" "$2" "$3"; do
 done
 state=$(systemctl is-active "$5" 2>/dev/null) || :
 printf 'service %s\n' "${state:-unknown}"
+for pair in "local-check:$6" "proton-check:$7"; do
+    lbl=${pair%%:*}
+    f=${pair#*:}
+    if [ -r "$f" ]; then
+        printf 'check %s ok %s\n' "$lbl" "$(cat "$f")"
+    elif [ -e "$f" ]; then
+        printf 'check %s unreadable\n' "$lbl"
+    fi
+done
 for f in "$4"/*.alert; do
     [ -e "$f" ] || continue
     name=$(printf '%s' "${f##*/}" | base64 | tr -d '\n')
@@ -488,6 +505,17 @@ SH
         echo "- ⚠️ **${host} SMART:** monitoring is not running (state: ${state})"
     fi
     for record in "${lines[@]:4}"; do
+        if [[ "$record" == "check "* ]]; then
+            local check_rest="${record#check }" check_lbl check_val
+            check_lbl=${check_rest%% *}
+            check_val=${check_rest#* }
+            if [[ "$check_val" == unreadable ]]; then
+                echo "- ⚠️ **${host} ${check_lbl}:** stamp exists but is not readable (permissions)"
+            elif [[ "$check_val" == "ok "* ]]; then
+                stamp_status "${host} ${check_lbl}" "${check_val#ok }" 840 check
+            fi
+            continue
+        fi
         [[ "$record" == "alert "* ]] || continue
         alerts=$((alerts + 1))
         record=${record#alert }
